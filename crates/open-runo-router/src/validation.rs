@@ -1,12 +1,13 @@
 //! JSON Schema validation for request bodies.
 //!
-//! Wraps the `jsonschema` crate so handlers can validate an incoming
+//! Wraps `rstd-jsonschema` (aon-co-jp/RStd, dependency-free; replaced the
+//! `jsonschema` crate to stop chasing its advisories and major bumps) so handlers can validate an incoming
 //! `serde_json::Value` against a compiled schema and turn failures into a
 //! `422 Unprocessable Entity` with a readable list of violations, instead of
 //! either trusting the body blindly or hand-rolling field checks per
 //! handler.
 
-use jsonschema::Validator;
+use rstd_jsonschema::{parse_light, Validator};
 use once_cell::sync::Lazy;
 use poem::{http::StatusCode, Error};
 use serde_json::Value;
@@ -15,7 +16,8 @@ use serde_json::Value;
 /// [`Validator`]. Panics at startup (via `Lazy`) if the embedded schema
 /// itself is malformed — a programmer error, not a runtime condition.
 fn compile(schema: Value) -> Validator {
-    jsonschema::validator_for(&schema).expect("embedded JSON schema is valid")
+    let schema = parse_light(&schema.to_string()).expect("serde_json output is valid JSON");
+    Validator::new(&schema).expect("embedded JSON schema is valid")
 }
 
 /// Schema for `POST /api/schemas` request bodies.
@@ -42,10 +44,17 @@ pub static DB_UPSERT_REQUEST: Lazy<Validator> = Lazy::new(|| {
 /// Validate `body` against `validator`, returning a `422` [`poem::Error`]
 /// listing every violation when it fails.
 pub fn validate(validator: &Validator, body: &Value) -> Result<(), Error> {
-    let errors: Vec<String> = validator
-        .iter_errors(body)
-        .map(|e| format!("{} (at {})", e, e.instance_path))
-        .collect();
+    // serde_json の値を RJSON の LightValue に写す(本文は既に解析済みなので失敗しない)。
+    let errors: Vec<String> = match parse_light(&body.to_string()) {
+        Err(e) => vec![e.to_string()],
+        Ok(light) => match validator.validate(&light) {
+            Ok(()) => Vec::new(),
+            Err(errs) => errs
+                .iter()
+                .map(|e| format!("{} (at {})", e.message, e.instance_path))
+                .collect(),
+        },
+    };
 
     if errors.is_empty() {
         Ok(())
